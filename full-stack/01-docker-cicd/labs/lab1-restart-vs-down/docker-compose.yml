@@ -1,0 +1,31 @@
+services:
+  demo-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    # 注意：这里故意使用 env_file 读取 .env，方便实验对比 restart vs down
+    env_file:
+      - .env
+    environment:
+      - BIND_HOST=0.0.0.0
+      - PORT=8000
+    ports:
+      # ${HOST_PORT:-18081} 是 YAML 插值，同样依赖同目录 .env
+      - "${HOST_PORT:-18081}:8000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=2)",
+        ]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

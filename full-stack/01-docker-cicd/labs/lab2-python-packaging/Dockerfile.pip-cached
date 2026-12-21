@@ -1,0 +1,31 @@
+# syntax=docker/dockerfile:1.7
+# ==============================================================================
+# 模式 B-1：经典 pip + 分层缓存 + BuildKit 缓存 + 不可变完整镜像（含代码）
+# 适用：标准 CI/CD 测试 / 预发 / 生产部署，改 1 行代码秒级重建！
+# ==============================================================================
+FROM python:3.11-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /app
+
+# 【黄金法则】先把依赖清单单独 COPY 进来安装！
+# 只要 requirements.txt 没变，这一层永久命中缓存，绝不重装依赖！
+COPY requirements.txt /app/requirements.txt
+
+ARG PIP_INDEX_URL=https://pypi.org/simple
+# 国内构建可传：--build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install -i ${PIP_INDEX_URL} -r requirements.txt
+
+# 【最后再 COPY 业务代码】这样平时改代码只会重跑下面这一层（不到 1 秒）
+COPY app.py /app/app.py
+
+# 生产最佳实践：建非 root 用户运行，避免写文件变成 root:root
+RUN useradd -m -u 1000 appuser && chown -R appuser:appuser /app
+USER appuser
+
+EXPOSE 8000
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]

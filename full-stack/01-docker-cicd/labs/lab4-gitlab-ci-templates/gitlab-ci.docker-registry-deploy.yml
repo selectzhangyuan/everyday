@@ -1,0 +1,112 @@
+# ==============================================================================
+# 范本 2：标准不可变镜像流（Build -> Push Registry -> Pull 部署 -> 手动秒级回滚）
+# 适用：测试 / 预发 / 生产环境，镜像以 $CI_COMMIT_SHORT_SHA 打不可变版本标签
+#
+# 需在 GitLab 后台 Settings -> CI/CD -> Variables 提前配置（勾 Masked/Protected）：
+# - DEPLOY_HOST (如 gpu1 内网 IP)
+# - DEPLOY_USER (如 deploy)
+# - SSH_PRIVATE_KEY (专用部署私钥，绝不写进代码库！)
+# ==============================================================================
+
+stages:
+  - test
+  - build
+  - deploy
+  - rollback
+
+variables:
+  # 使用 GitLab 内置变量拼出不可变镜像地址（永远不要只用 :latest 部署生产！）
+  IMAGE_REPO: "$CI_REGISTRY_IMAGE/medical-kg-api"
+  IMAGE_TAG: "$CI_COMMIT_SHORT_SHA"
+  DEPLOY_DIR: "/data/apps/prod/medical-kg"
+  HEALTH_URL: "http://127.0.0.1:18000/health"
+
+# 1. 单元测试 / 静态检查
+unit-test:
+  stage: test
+  tags:
+    - docker-builder
+  image: python:3.11-slim
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  script:
+    - echo "这里执行 pytest / ruff 等检查"
+    - python -m compileall -q .
+
+# 2. 构建不可变完整镜像并推送到 GitLab Container Registry
+build-and-push:
+  stage: build
+  tags:
+    - docker-builder
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+  before_script:
+    - echo "$CI_REGISTRY_PASSWORD" | docker login -u "$CI_REGISTRY_USER" --password-stdin "$CI_REGISTRY"
+  script:
+    - docker build --pull -t "${IMAGE_REPO}:${IMAGE_TAG}" .
+    - docker push "${IMAGE_REPO}:${IMAGE_TAG}"
+    # 保存本次镜像标签给后续 deploy 使用
+    - echo "DEPLOY_IMAGE_TAG=${IMAGE_TAG}" > build.env
+  artifacts:
+    reports:
+      dotenv: build.env
+    expire_in: 7 days
+
+# 3. 远程触发目标机 pull 新标签并重建容器 + 健康检查
+deploy-prod:
+  stage: deploy
+  tags:
+    - docker-builder
+  resource_group: prod-medical-kg
+  environment:
+    name: production
+    url: https://your-domain.example.com
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      when: manual          # 生产环境建议手动点确认后再发版
+  script:
+    - |
+      ssh -o StrictHostKeyChecking=yes "${DEPLOY_USER}@${DEPLOY_HOST}" "
+        set -e
+        cd ${DEPLOY_DIR}
+        echo '${CI_REGISTRY_PASSWORD}' | docker login -u '${CI_REGISTRY_USER}' --password-stdin '${CI_REGISTRY}'
+        IMAGE_TAG='${IMAGE_TAG}' docker compose pull kg-api
+        IMAGE_TAG='${IMAGE_TAG}' docker compose up -d --no-deps --force-recreate kg-api
+        for i in \$(seq 1 12); do
+          if curl -fsS --max-time 3 ${HEALTH_URL} > /dev/null; then
+            echo '部署成功，当前运行镜像标签: ${IMAGE_TAG}'
+            exit 0
+          fi
+          sleep 5
+        done
+        echo '健康检查失败！最近 80 行日志：'
+        docker compose logs --tail=80 kg-api
+        exit 1
+      "
+
+# 4. 手动回滚 Job：在 GitLab 网页填入上一个正常版本的 ROLLBACK_TAG 即可 30 秒恢复！
+rollback-prod:
+  stage: rollback
+  tags:
+    - docker-builder
+  resource_group: prod-medical-kg
+  rules:
+    - if: '$CI_COMMIT_BRANCH == "main"'
+      when: manual
+  variables:
+    ROLLBACK_TAG: ""
+  script:
+    - |
+      if [ -z "${ROLLBACK_TAG}" ]; then
+        echo "请在触发时传入有效的 ROLLBACK_TAG（例如上一个成功的 commit short sha）"
+        exit 1
+      fi
+      ssh -o StrictHostKeyChecking=yes "${DEPLOY_USER}@${DEPLOY_HOST}" "
+        set -e
+        cd ${DEPLOY_DIR}
+        IMAGE_TAG='${ROLLBACK_TAG}' docker compose pull kg-api
+        IMAGE_TAG='${ROLLBACK_TAG}' docker compose up -d --no-deps --force-recreate kg-api
+        curl -fsS --max-time 5 ${HEALTH_URL}
+        echo '已回滚到镜像标签: ${ROLLBACK_TAG}'
+      "
