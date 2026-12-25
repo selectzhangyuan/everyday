@@ -38,3 +38,4 @@
 - **上班急救 / 查命令**：[`01-docker-cicd/00-mental-model-and-cheatsheet.md`](01-docker-cicd/00-mental-model-and-cheatsheet.md)
 - **当前主攻模块**：[`01-docker-cicd/README.md`](01-docker-cicd/README.md)
 - **AI 排障与陪练私教**：[`01-docker-cicd/ai-coach-prompts.md`](01-docker-cicd/ai-coach-prompts.md)
+- **前端中高级面试题库（459 题 · 含 5 天冲刺计划）**：[`frontend-interview/README.md`](frontend-interview/README.md)
